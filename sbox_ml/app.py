@@ -1,5 +1,5 @@
 """
-app.py — Aplikasi Streamlit: Konstruksi S-box dengan Machine Learning (draf ±40%).
+app.py — Aplikasi Streamlit: Konstruksi S-box dengan Machine Learning + AES untuk enkripsi citra.
 
 Jalankan lokal :  streamlit run app.py
 Deploy         :  push folder ini ke GitHub -> share.streamlit.io -> pilih app.py
@@ -10,11 +10,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
+from PIL import Image
+import io
 
 from gf import (IRREDUCIBLE_POLYS, AES_SBOX, aes_affine_matrix, build_sbox, choose_constant,
                 fixed_points, gf_inverse_table, gf_mul, inverse_sbox, is_invertible)
 from metrics import evaluate, fitness, sac_matrix
 from search_ml import ml_search, random_search
+from aes_custom import AES128
+from image_crypto import CHI2_CRITICAL_005, analyze, histogram
 
 HERE = Path(__file__).parent
 st.set_page_config(page_title="S-box ML — UAS Kriptografi", layout="wide")
@@ -38,6 +42,14 @@ def compare(sbox):
     return pd.DataFrame(rows).T
 
 
+def show_image(container, data, caption=None):
+    """Tampilkan gambar selebar kolom (kompatibel versi Streamlit lama & baru)."""
+    try:
+        container.image(data, caption=caption, width="stretch")
+    except Exception:
+        container.image(data, caption=caption, use_container_width=True)
+
+
 def bits(v):
     return f"{v:08b}"
 
@@ -50,10 +62,11 @@ def load_saved():
 
 # ------------------------------------------------------------------------------
 st.title("Konstruksi S-box dengan Machine Learning")
-st.caption("UAS Kriptografi · Draf ±40%: konstruksi S-box + pengujian S-box")
+st.caption("UAS Kriptografi · S-box hasil ML dipakai pada AES-128 (mode CBC) untuk enkripsi citra")
 
-tab_intro, tab_manual, tab_ml, tab_next = st.tabs(
-    ["1. Cara kerja S-box", "2. Coba bikin S-box sendiri", "3. Pencarian ML & hasil uji", "4. Tahap berikutnya"])
+tab_intro, tab_manual, tab_ml, tab_img, tab_next = st.tabs(
+    ["1. Cara kerja S-box", "2. Coba bikin S-box sendiri", "3. Pencarian ML & hasil uji",
+     "4. Enkripsi citra (AES)", "5. Ringkasan hasil"])
 
 # ------------------------------------------------------------------ TAB 1
 with tab_intro:
@@ -157,6 +170,8 @@ with tab_ml:
 
     if result:
         sb = build_sbox(result["A"], result["poly"], result["const"])
+        if go:
+            st.session_state["sbox_run"] = sb
         st.subheader("S-box hasil konstruksi")
         st.write(f"Polinomial **0x{result['poly']:03X}** · konstanta **0x{result['const']:02X}** · "
                  f"fixed point **{fixed_points(sb)}**")
@@ -185,13 +200,95 @@ with tab_ml:
             indent=1), "best_sbox.json", "application/json")
 
 # ------------------------------------------------------------------ TAB 4
+with tab_img:
+    st.markdown("""
+S-box dipakai di **AES-128** (SubBytes + key expansion), dekripsi memakai **inverse S-box**.
+Mode **CBC**: setiap blok di-XOR dengan blok cipher sebelumnya, jadi perubahan 1 piksel menjalar ke seluruh citra.
+**NPCR/UACI** diuji dengan mengubah 1 piksel pertama citra asli lalu membandingkan kedua citra terenkripsi.
+""")
+    opts = ["S-box hasil ML (tersimpan)", "S-box AES asli (pembanding)"]
+    if "sbox_run" in st.session_state:
+        opts.insert(1, "S-box dari pencarian terakhir (tab 3)")
+    c1, c2, c3 = st.columns(3)
+    which = c1.selectbox("S-box", opts)
+    mode = c2.selectbox("Mode operasi", ["CBC", "CTR"],
+                        help="CBC dipakai untuk uji NPCR/UACI. Pada CTR perubahan 1 piksel hanya mengubah 1 piksel cipher.")
+    size = c3.slider("Ukuran sisi maksimum (piksel)", 64, 512, 256, 64,
+                     help="Makin besar makin lama (enkripsi CBC berjalan blok demi blok).")
+    c4, c5 = st.columns(2)
+    key_hex = c4.text_input("Kunci (32 digit hex = 16 byte)", "2b7e151628aed2a6abf7158809cf4f3c")
+    iv_hex = c5.text_input("IV / nonce (32 digit hex = 16 byte)", "000102030405060708090a0b0c0d0e0f")
+    c6, c7 = st.columns([2, 1])
+    up = c6.file_uploader("Unggah citra (PNG/JPG/BMP) — kosongkan untuk memakai citra contoh",
+                          type=["png", "jpg", "jpeg", "bmp"])
+    sample = c7.selectbox("Citra contoh", ["cameraman.png (grayscale)", "chelsea.png (RGB)"])
+    gray = c7.checkbox("Ubah ke grayscale", value=False)
+
+    if st.button("Enkripsi & analisis", type="primary"):
+        try:
+            key, iv = bytes.fromhex(key_hex), bytes.fromhex(iv_hex)
+            assert len(key) == 16 and len(iv) == 16
+        except Exception:
+            st.error("Kunci dan IV harus tepat 32 karakter heksadesimal.")
+        else:
+            src = Image.open(up) if up else Image.open(HERE / "sample_images" / sample.split()[0])
+            src = src.convert("L" if gray or src.mode in ("L", "LA", "1", "I", "I;16") else "RGB")
+            src.thumbnail((size, size))
+            img = np.array(src, dtype=np.uint8)
+            if which.startswith("S-box hasil ML"):
+                sb = np.array(load_saved()["sbox"], dtype=np.uint8)
+            elif which.startswith("S-box dari"):
+                sb = st.session_state["sbox_run"].astype(np.uint8)
+            else:
+                sb = AES_SBOX.astype(np.uint8)
+            with st.spinner(f"Mengenkripsi citra {img.shape[1]}×{img.shape[0]} ..."):
+                r = analyze(img, AES128(key, sb), iv, mode)
+
+            a, b, c = st.columns(3)
+            show_image(a, img, f"Asli ({img.shape[1]}×{img.shape[0]})")
+            show_image(b, r["encrypted"], f"Terenkripsi (AES-{mode})")
+            show_image(c, r["decrypted"], f"Terdekripsi — identik dengan asli: {r['lossless']}")
+
+            h1, h2 = st.columns(2)
+            h1.caption("Histogram citra asli")
+            h1.bar_chart(pd.DataFrame({"jumlah": histogram(img)}), height=220)
+            h2.caption("Histogram citra terenkripsi (harus rata)")
+            h2.bar_chart(pd.DataFrame({"jumlah": histogram(r["encrypted"])}), height=220, color="#d62728")
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Entropi cipher (ideal ≈ 8)", f"{r['entropy_cipher']:.5f}")
+            m2.metric("NPCR (ideal ≈ 99,61 %)", f"{r['NPCR']:.4f} %")
+            m3.metric("UACI (ideal ≈ 33,46 %)", f"{r['UACI']:.4f} %")
+            m4.metric("Chi-square (< 293,25 = rata)", f"{r['chi2_cipher']:.2f}")
+            st.caption(f"Entropi citra asli: {r['entropy_plain']:.5f}")
+            st.write("Korelasi piksel bertetangga (asli vs terenkripsi, ideal cipher ≈ 0):")
+            st.dataframe(pd.DataFrame({"asli": r["corr_plain"], "terenkripsi": r["corr_cipher"]}).T.round(5),
+                         use_container_width=True)
+            if mode == "CTR":
+                st.info("NPCR/UACI mendekati 0 pada CTR itu wajar: CTR bekerja seperti stream cipher, "
+                        "sehingga mengubah 1 piksel hanya mengubah 1 piksel cipher. Gunakan CBC untuk uji ini.")
+            buf = io.BytesIO()
+            Image.fromarray(r["encrypted"]).save(buf, format="PNG")
+            st.download_button("Unduh citra terenkripsi (PNG)", buf.getvalue(), "terenkripsi.png", "image/png")
+
+# ------------------------------------------------------------------ TAB 5
 with tab_next:
     st.markdown("""
 | Tahap | Status |
 |---|---|
-| Konstruksi S-box (ML) | ✅ |
-| Pengujian S-box vs AES | ✅ |
-| AES dengan S-box custom (CBC) | ⏳ |
-| Enkripsi citra + entropi, NPCR, UACI, histogram | ⏳ |
-| Laporan | ⏳ |
+| Konstruksi S-box (ML: Random Forest surrogate) | ✅ |
+| Pengujian S-box vs AES (NL, SAC, BIC-NL, BIC-SAC, LAP, DAP) | ✅ |
+| AES-128 dengan S-box custom + inverse S-box, mode CBC/CTR (lolos vektor uji FIPS-197) | ✅ |
+| Enkripsi citra + entropi, NPCR, UACI, histogram | ✅ |
 """)
+    csv1, csv5 = HERE / "results" / "hasil_citra.csv", HERE / "results" / "hasil_citra_5kunci.csv"
+    if csv1.exists():
+        st.subheader("Hasil uji citra (kunci FIPS-197, mode CBC, 256×256)")
+        st.dataframe(pd.read_csv(csv1), hide_index=True, use_container_width=True)
+    if csv5.exists():
+        st.subheader("Rata-rata 5 kunci + IV acak")
+        st.dataframe(pd.read_csv(csv5), hide_index=True, use_container_width=True)
+    for name in ("cameraman", "chelsea"):
+        p = HERE / "results" / f"analisis_{name}.png"
+        if p.exists():
+            show_image(st, str(p))

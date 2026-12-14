@@ -1,0 +1,5 @@
+Citra,S-box,Entropi asli,Entropi cipher,NPCR (%),UACI (%),Chi-square cipher,Lolos chi-square,Korelasi H/V/D cipher,Dekripsi identik
+cameraman,S-box ML,7.15071,7.99689,99.6048,33.546,281.27,True,0.0033 / 0.0007 / -0.0056,True
+cameraman,S-box AES,7.15071,7.99679,99.5789,33.665,292.5,True,-0.0015 / 0.0056 / 0.0018,True
+chelsea,S-box ML,7.42117,7.99916,99.5875,33.4713,228.68,True,-0.0049 / 0.0034 / -0.0031,True
+chelsea,S-box AES,7.42117,7.99907,99.6078,33.4514,253.26,True,-0.0009 / 0.0035 / 0.0004,True

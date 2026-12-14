@@ -1,0 +1,5 @@
+Citra,S-box,Entropi (rata2),NPCR % (rata2),UACI % (rata2),Lolos chi-square
+cameraman,S-box ML,7.99724,99.6027,33.491,5/5
+cameraman,S-box AES,7.99694,99.6082,33.416,5/5
+chelsea,S-box ML,7.99906,99.6035,33.4571,5/5
+chelsea,S-box AES,7.99908,99.6032,33.4257,5/5

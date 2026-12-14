@@ -1,78 +1,73 @@
-# UAS Kriptografi — Konstruksi S-box dengan Machine Learning (DRAF ±40%)
+# UAS Kriptografi — Konstruksi S-box dengan Machine Learning untuk Enkripsi Citra AES
 
-## Status progres
+## Status
 
 | Tahap | Status |
 |---|---|
-| 1. Konstruksi S-box (ruang afin + pencarian ML) | ✅ selesai (draf) |
-| 2. Pengujian S-box (NL, SAC, BIC-NL, BIC-SAC, LAP, DAP) vs AES | ✅ selesai |
-| 3. AES dengan S-box custom + inverse S-box, mode CBC/CTR | ⏳ belum |
-| 4. Enkripsi citra | ⏳ belum |
-| 5. Analisis citra (entropi, NPCR, UACI, histogram) | ⏳ belum |
-| 6. Aplikasi Streamlit | 🟡 sebagian (bagian S-box sudah, bagian citra belum) |
-| 7. Laporan | ⏳ belum (sebagian bahan ada di README ini) |
+| 1. Konstruksi S-box (polinomial + matriks affine + konstanta, dicari dengan ML) | ✅ |
+| 2. Pengujian S-box: Bijektif, Balance, NL, SAC, BIC-NL, BIC-SAC, LAP, DAP vs AES | ✅ |
+| 3. AES-128 dengan S-box custom + inverse S-box, mode CBC & CTR (lolos vektor uji FIPS-197) | ✅ |
+| 4. Enkripsi citra (Cameraman grayscale, Chelsea RGB) | ✅ |
+| 5. Analisis citra: entropi, NPCR, UACI, histogram (+ chi-square, korelasi) | ✅ |
+| 6. Aplikasi Streamlit | ✅ |
 
 ## Struktur file
 
 ```
-gf.py          aritmetika GF(2^8), 30 polinomial irreducible, matriks afin, build_sbox, inverse_sbox
-metrics.py     fungsi penilai: balance, bijektif, NL, SAC, BIC-NL, BIC-SAC, LAP, DAP + fitness
-search_ml.py   pencarian berbasis surrogate (Random Forest) + baseline random search
-app.py         aplikasi Streamlit (cara kerja S-box, coba S-box manual, pencarian ML + hasil uji)
-requirements.txt
-results/
-  best_sbox.json     S-box, inverse S-box, parameter (A, polinomial, konstanta), semua metrik
-  sbox_table.txt     tabel 16x16 (hex)
-  convergence.csv    log per iterasi (fitness terbaik ML vs random, korelasi Spearman model)
+gf.py               aritmetika GF(2^8), 30 polinomial irreducible, matriks affine, build_sbox, inverse_sbox
+metrics.py          fungsi penilai S-box: balance, bijektif, NL, SAC, BIC-NL, BIC-SAC, LAP, DAP + fitness
+search_ml.py        algoritma konstruksi: pencarian surrogate (Random Forest) + pembanding random search
+aes_custom.py       AES-128 dengan S-box custom, inverse S-box, mode CBC & CTR, uji FIPS-197
+image_crypto.py     enkripsi/dekripsi citra + entropi, NPCR, UACI, histogram, chi-square, korelasi
+run_image_tests.py  menjalankan semua uji citra dan menyimpan gambar/tabel ke results/
+app.py              aplikasi Streamlit (5 tab)
+requirements.txt    library untuk aplikasi
+sample_images/      citra uji 256x256 (dari scikit-image)
+results/            S-box terbaik, log konvergensi, hasil uji citra (CSV + gambar)
 ```
 
-**Aplikasi Streamlit:**
+## Menjalankan
+
 ```
 pip install -r requirements.txt
-streamlit run app.py
+streamlit run app.py                     # aplikasi
+python aes_custom.py                     # uji AES (FIPS-197 + round-trip)
+python search_ml.py --iters 40 --seed 42 # cari ulang S-box (~1 menit)
+pip install matplotlib scikit-image      # hanya untuk run_image_tests.py
+python run_image_tests.py                # uji citra (~2 menit)
 ```
-Deploy: upload folder ini ke GitHub, lalu di share.streamlit.io pilih repo tersebut dengan `app.py` sebagai main file.
 
-**Tanpa Streamlit (terminal):** `python search_ml.py --iters 40 --seed 42` (sekitar 1 menit).
+Deploy: upload semua isi folder ini ke GitHub, lalu di share.streamlit.io pilih `app.py` sebagai main file.
+Setelah file di GitHub diperbarui, aplikasi online ikut ter-update otomatis.
 
-## Metode
+## Hasil S-box (seed 42)
 
-**Ruang pencarian:** S(x) = A · x⁻¹ ⊕ c di GF(2⁸)
-- A: matriks biner 8×8 yang invertible di GF(2), supaya S-box pasti bijektif dan balance
-- p: salah satu dari 30 polinomial irreducible derajat 8
-- c: konstanta. Nilai ini tidak memengaruhi metrik apa pun, jadi dipilih setelah pencarian supaya S-box tidak punya titik tetap (S(x)=x atau S(x)=~x)
+Parameter: polinomial **0x12B**, konstanta **0x10**, fixed point 0, matriks affine A di `results/best_sbox.json`.
 
-**Kenapa fitness hanya SAC dan BIC-SAC:** NL, BIC-NL, LAP, dan DAP tidak berubah oleh transformasi afin yang invertible, jadi semua kandidat di ruang ini otomatis mendapat NL 112, LAP 0,0625, dan DAP 0,015625. Yang membedakan kandidat adalah SAC dan BIC-SAC:
-
-fitness = |SAC_avg − 0.5| + |BICSAC_avg − 0.5| + 0.25·max|SAC_ij − 0.5| + 0.25·max deviasi BIC-SAC   (semakin kecil semakin bagus)
-
-**Pendekatan ML (supervised, surrogate-assisted):**
-1. 500 kandidat acak dievaluasi secara eksak sebagai dataset awal.
-2. Random Forest dilatih untuk memprediksi fitness dari fitur kandidat (64 bit matriks, one-hot polinomial, bobot baris).
-3. Di setiap iterasi, dibangkitkan 3000 kandidat (80% mutasi dari elite, 20% acak). Model menyaring kandidat itu, 50 teratas dievaluasi eksak, lalu model dilatih ulang (active learning).
-4. Mutasi dijaga tetap invertible: XOR antar baris, tukar baris, ganti polinomial, dan flip bit dengan cek rank.
-
-## Hasil sementara (seed 42, 2500 evaluasi eksak)
-
-Parameter: p = 0x12B, c = 0x10, titik tetap = 0. Matriks A ada di `best_sbox.json`.
-
-| Metrik | Target | S-box baru | AES |
+| Kriteria | Target | S-box ML | S-box AES |
 |---|---|---|---|
 | Bijektif / Balance | wajib | ✓ / ✓ | ✓ / ✓ |
-| NL (min) | 112 | 112 | 112 |
-| SAC (rata-rata) | 0,5 | **0,49976** | 0,50488 |
-| BIC-NL (min) | 112 | 112 | 112 |
-| BIC-SAC (rata-rata) | 0,5 | **0,50000** | 0,50460 |
+| NL | 112 | 112 | 112 |
+| SAC | 0,5 | **0,49976** | 0,50488 |
+| BIC-NL | 112 | 112 | 112 |
+| BIC-SAC | 0,5 | **0,50000** | 0,50460 |
 | LAP | 0,0625 | 0,0625 | 0,0625 |
 | DAP | 0,015625 | 0,015625 | 0,015625 |
-| Fitness | kecil | **0,02759** | 0,04074 |
 
-Baseline random search dengan jumlah evaluasi yang sama mendapat fitness 0,02829, sedikit di bawah ML.
+## Hasil enkripsi citra (AES-128 CBC, 256x256, kunci contoh FIPS-197)
 
-## Catatan untuk kelompok
+| Citra | S-box | Entropi cipher | NPCR (%) | UACI (%) | Chi-square | Dekripsi identik |
+|---|---|---|---|---|---|---|
+| Cameraman | ML | 7,99689 | 99,6048 | 33,5460 | 281,27 | ✓ |
+| Cameraman | AES | 7,99679 | 99,5789 | 33,6650 | 292,50 | ✓ |
+| Chelsea | ML | 7,99916 | 99,5875 | 33,4713 | 228,68 | ✓ |
+| Chelsea | AES | 7,99907 | 99,6078 | 33,4514 | 253,26 | ✓ |
 
-- Selisih ML dan random search masih kecil, dan ML sudah menemukan solusi terbaiknya di iterasi ke-2. Untuk laporan, sebaiknya jalankan beberapa seed dan buat grafik dari `convergence.csv`. Opsi lain: perketat fitness, misalnya targetkan semua SAC_ij di rentang 0,47–0,53.
-- Kualitas model (korelasi Spearman antara prediksi dan nilai eksak) naik dari sekitar 0 menjadi 0,75–0,90 di akhir. Ini menunjukkan model memang belajar.
-- Alternatif reinforcement learning (agent membalik bit matriks, reward = penurunan fitness) bisa ditambahkan sebagai pembanding.
-- Untuk tahap 5: di mode CTR, perubahan 1 piksel hanya mengubah 1 byte ciphertext, jadi NPCR/UACI akan jelek. Pakai CBC dan ubah piksel pertama, atau enkripsi dua putaran.
-- Konfirmasi ke dosen bahwa ruang afin + ML boleh dipakai (tahapan di soal menyebut GA/SA dengan representasi permutasi).
+Rata-rata 5 kunci acak (`results/hasil_citra_5kunci.csv`): NPCR ≈ 99,60 %, UACI ≈ 33,46–33,49 %, entropi ≈ 7,997–7,999, semua lolos chi-square (< 293,25).
+
+## Catatan metode
+
+- NL, BIC-NL, LAP, DAP tidak berubah oleh matriks affine invertible, jadi fitness = jarak SAC & BIC-SAC dari 0,5.
+- Konstanta tidak memengaruhi metrik; dipilih agar tidak ada fixed point (0x63 menghasilkan fixed point pada polinomial 0x12B).
+- MixColumns tetap memakai GF(2^8) mod 0x11B; S-box custom dipakai di SubBytes dan key expansion.
+- NPCR/UACI: piksel pertama citra asli diubah (+1), dienkripsi ulang dengan kunci & IV sama, lalu dibandingkan. Pada CBC perubahan menjalar ke seluruh citra; pada CTR tidak (karena itu CBC dipakai).
